@@ -29,10 +29,11 @@ RUN apk add --no-cache bash ca-certificates curl git \
     && git config --system commit.gpgSign true \
     && git config --system tag.gpgSign true
 
-COPY --from=builder --chmod=0755 /build/target/sprig/sprig /usr/local/bin/sprig
-COPY --chmod=0755 scripts/sprig-entrypoint.sh /usr/local/bin/sprig-entrypoint
-RUN for name in \
-      buzz-acp buzz-agent buzz-dev-mcp rg tree buzz \
+COPY --from=builder /build/target/sprig/sprig /usr/local/bin/sprig
+COPY scripts/sprig-entrypoint.sh /usr/local/bin/sprig-entrypoint
+RUN chmod 0755 /usr/local/bin/sprig /usr/local/bin/sprig-entrypoint \
+    && for name in \
+      buzz-acp buzz-agent buzz-dev-mcp workspace-mcp-bridge rg tree buzz \
       git-credential-nostr git-sign-nostr; do \
         ln -s sprig "/usr/local/bin/$name"; \
     done

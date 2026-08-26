@@ -5118,6 +5118,24 @@ fn build_mcp_servers(config: &Config) -> Vec<McpServer> {
                     });
                 }
             }
+            // The Workspace connector is a trusted MCP child, but its bearer
+            // token must not be inherited by the agent or by general shell
+            // tools. Forward only this exact allowlist in the MCP declaration.
+            for name in [
+                "WORKSPACE_MCP_URL",
+                "WORKSPACE_MCP_TOKEN",
+                "WORKSPACE_MCP_ALLOW_HTTP",
+                "WORKSPACE_MCP_TIMEOUT_SECS",
+            ] {
+                if let Ok(value) = std::env::var(name) {
+                    if !value.is_empty() {
+                        env.push(EnvVar {
+                            name: name.into(),
+                            value,
+                        });
+                    }
+                }
+            }
             env
         },
     }]
@@ -6938,6 +6956,48 @@ mod build_mcp_servers_tests {
                 .any(|e| e.name == "BUZZ_ACP_DISPLAY_NAME"),
             "empty display name should not be forwarded"
         );
+    }
+
+    #[test]
+    fn workspace_connector_env_is_forwarded_to_the_mcp_child() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var("WORKSPACE_MCP_URL", "https://workspace.example/api/mcp");
+        std::env::set_var("WORKSPACE_MCP_TOKEN", "test-workspace-token");
+        std::env::set_var("UNRELATED_SECRET", "must-not-cross-boundary");
+        let config = test_config();
+        let servers = build_mcp_servers(&config);
+        std::env::remove_var("WORKSPACE_MCP_URL");
+        std::env::remove_var("WORKSPACE_MCP_TOKEN");
+        std::env::remove_var("UNRELATED_SECRET");
+
+        let env = &servers[0].env;
+        assert_eq!(
+            env.iter()
+                .find(|entry| entry.name == "WORKSPACE_MCP_URL")
+                .map(|entry| entry.value.as_str()),
+            Some("https://workspace.example/api/mcp")
+        );
+        assert_eq!(
+            env.iter()
+                .find(|entry| entry.name == "WORKSPACE_MCP_TOKEN")
+                .map(|entry| entry.value.as_str()),
+            Some("test-workspace-token")
+        );
+        assert!(!env.iter().any(|entry| entry.name == "UNRELATED_SECRET"));
+    }
+
+    #[test]
+    fn empty_workspace_connector_env_is_not_forwarded() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var("WORKSPACE_MCP_TOKEN", "");
+        let config = test_config();
+        let servers = build_mcp_servers(&config);
+        std::env::remove_var("WORKSPACE_MCP_TOKEN");
+
+        assert!(!servers[0]
+            .env
+            .iter()
+            .any(|entry| entry.name == "WORKSPACE_MCP_TOKEN"));
     }
 
     #[test]
