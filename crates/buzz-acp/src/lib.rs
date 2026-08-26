@@ -1639,6 +1639,15 @@ impl Drop for RespawnGuard {
 // sync entry point — `std::env::set_var` is only safe before tokio spawns
 // worker threads (Rust 2024 edition safety requirement).
 
+const MAX_STARTUP_REPLAY_SECONDS: u64 = 3_600;
+
+fn parse_startup_replay_seconds(value: Option<&str>) -> u64 {
+    value
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .unwrap_or(0)
+        .min(MAX_STARTUP_REPLAY_SECONDS)
+}
+
 fn inactivity_expired(
     last_activity: tokio::time::Instant,
     now: tokio::time::Instant,
@@ -1678,6 +1687,17 @@ fn idle_pool_sleep_due(
 #[cfg(test)]
 mod inactivity_tests {
     use super::*;
+
+    #[test]
+    fn startup_replay_defaults_invalid_values_and_caps_the_window() {
+        assert_eq!(parse_startup_replay_seconds(None), 0);
+        assert_eq!(parse_startup_replay_seconds(Some("not-a-number")), 0);
+        assert_eq!(parse_startup_replay_seconds(Some("300")), 300);
+        assert_eq!(
+            parse_startup_replay_seconds(Some("999999")),
+            MAX_STARTUP_REPLAY_SECONDS
+        );
+    }
 
     #[test]
     fn zero_disables_expiry_and_in_flight_turns_defer_it() {
@@ -1984,15 +2004,31 @@ async fn tokio_main() -> Result<()> {
     let mut pool_ready = !config.lazy_pool;
     let mut pool_lifecycle: PoolLifecycle<AgentPool> = PoolLifecycle::listening();
 
-    // Capture a startup watermark BEFORE connecting to the relay. This timestamp
-    // is used for membership notification replay (via startup_watermark) and as
+    // Capture a startup watermark BEFORE connecting to the relay. Remote,
+    // scale-to-zero agents can opt into a bounded replay window so the mention
+    // that woke their compute is not lost during a cold start.
+    let startup_replay_seconds = parse_startup_replay_seconds(
+        std::env::var("BUZZ_ACP_STARTUP_REPLAY_SECONDS")
+            .ok()
+            .as_deref(),
+    );
+    // The watermark is used for membership notification replay (via
+    // startup_watermark) and as
     // the initial subscribe_since for channels discovered at startup. The Subscribe
     // handler falls back to subscribe_since when last_seen is None, closing the
     // blind spot between "agents ready" and "first REQ sent".
     let startup_watermark: u64 = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs();
+        .as_secs()
+        .saturating_sub(startup_replay_seconds);
+
+    if startup_replay_seconds > 0 {
+        tracing::info!(
+            startup_replay_seconds,
+            "startup replay window enabled for cold-start recovery"
+        );
+    }
 
     let pubkey_hex = config.keys.public_key().to_hex();
 
