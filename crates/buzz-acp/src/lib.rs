@@ -1641,6 +1641,15 @@ impl Drop for RespawnGuard {
 // sync entry point — `std::env::set_var` is only safe before tokio spawns
 // worker threads (Rust 2024 edition safety requirement).
 
+const MAX_STARTUP_REPLAY_SECONDS: u64 = 3_600;
+
+fn parse_startup_replay_seconds(value: Option<&str>) -> u64 {
+    value
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .unwrap_or(0)
+        .min(MAX_STARTUP_REPLAY_SECONDS)
+}
+
 fn inactivity_expired(
     last_activity: tokio::time::Instant,
     now: tokio::time::Instant,
@@ -1680,6 +1689,17 @@ fn idle_pool_sleep_due(
 #[cfg(test)]
 mod inactivity_tests {
     use super::*;
+
+    #[test]
+    fn startup_replay_defaults_invalid_values_and_caps_the_window() {
+        assert_eq!(parse_startup_replay_seconds(None), 0);
+        assert_eq!(parse_startup_replay_seconds(Some("not-a-number")), 0);
+        assert_eq!(parse_startup_replay_seconds(Some("300")), 300);
+        assert_eq!(
+            parse_startup_replay_seconds(Some("999999")),
+            MAX_STARTUP_REPLAY_SECONDS
+        );
+    }
 
     #[test]
     fn zero_disables_expiry_and_in_flight_turns_defer_it() {
@@ -1986,15 +2006,31 @@ async fn tokio_main() -> Result<()> {
     let mut pool_ready = !config.lazy_pool;
     let mut pool_lifecycle: PoolLifecycle<AgentPool> = PoolLifecycle::listening();
 
-    // Capture a startup watermark BEFORE connecting to the relay. This timestamp
-    // is used for membership notification replay (via startup_watermark) and as
+    // Capture a startup watermark BEFORE connecting to the relay. Remote,
+    // scale-to-zero agents can opt into a bounded replay window so the mention
+    // that woke their compute is not lost during a cold start.
+    let startup_replay_seconds = parse_startup_replay_seconds(
+        std::env::var("BUZZ_ACP_STARTUP_REPLAY_SECONDS")
+            .ok()
+            .as_deref(),
+    );
+    // The watermark is used for membership notification replay (via
+    // startup_watermark) and as
     // the initial subscribe_since for channels discovered at startup. The Subscribe
     // handler falls back to subscribe_since when last_seen is None, closing the
     // blind spot between "agents ready" and "first REQ sent".
     let startup_watermark: u64 = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs();
+        .as_secs()
+        .saturating_sub(startup_replay_seconds);
+
+    if startup_replay_seconds > 0 {
+        tracing::info!(
+            startup_replay_seconds,
+            "startup replay window enabled for cold-start recovery"
+        );
+    }
 
     let pubkey_hex = config.keys.public_key().to_hex();
 
@@ -5118,6 +5154,28 @@ fn build_mcp_servers(config: &Config) -> Vec<McpServer> {
                     });
                 }
             }
+            // The Workspace connector is a trusted MCP child, but its bearer
+            // token must not be inherited by the agent or by general shell
+            // tools. Forward only this exact allowlist in the MCP declaration.
+            for name in [
+                "WORKSPACE_MCP_URL",
+                "WORKSPACE_MCP_TOKEN",
+                "WORKSPACE_MCP_ALLOW_HTTP",
+                "WORKSPACE_MCP_TIMEOUT_SECS",
+                "SHAREPOINT_MCP_URL",
+                "SHAREPOINT_MCP_TOKEN",
+                "SHAREPOINT_MCP_ALLOW_HTTP",
+                "SHAREPOINT_MCP_TIMEOUT_SECS",
+            ] {
+                if let Ok(value) = std::env::var(name) {
+                    if !value.is_empty() {
+                        env.push(EnvVar {
+                            name: name.into(),
+                            value,
+                        });
+                    }
+                }
+            }
             env
         },
     }]
@@ -6938,6 +6996,81 @@ mod build_mcp_servers_tests {
                 .any(|e| e.name == "BUZZ_ACP_DISPLAY_NAME"),
             "empty display name should not be forwarded"
         );
+    }
+
+    #[test]
+    fn workspace_connector_env_is_forwarded_to_the_mcp_child() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var("WORKSPACE_MCP_URL", "https://workspace.example/api/mcp");
+        std::env::set_var("WORKSPACE_MCP_TOKEN", "test-workspace-token");
+        std::env::set_var("UNRELATED_SECRET", "must-not-cross-boundary");
+        let config = test_config();
+        let servers = build_mcp_servers(&config);
+        std::env::remove_var("WORKSPACE_MCP_URL");
+        std::env::remove_var("WORKSPACE_MCP_TOKEN");
+        std::env::remove_var("UNRELATED_SECRET");
+
+        let env = &servers[0].env;
+        assert_eq!(
+            env.iter()
+                .find(|entry| entry.name == "WORKSPACE_MCP_URL")
+                .map(|entry| entry.value.as_str()),
+            Some("https://workspace.example/api/mcp")
+        );
+        assert_eq!(
+            env.iter()
+                .find(|entry| entry.name == "WORKSPACE_MCP_TOKEN")
+                .map(|entry| entry.value.as_str()),
+            Some("test-workspace-token")
+        );
+        assert!(!env.iter().any(|entry| entry.name == "UNRELATED_SECRET"));
+    }
+
+    #[test]
+    fn sharepoint_connector_env_is_forwarded_to_the_mcp_child() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var(
+            "SHAREPOINT_MCP_URL",
+            "https://workspace.example/api/sharepoint-mcp",
+        );
+        std::env::set_var("SHAREPOINT_MCP_TOKEN", "test-sharepoint-token");
+        std::env::set_var("UNRELATED_SHAREPOINT_SECRET", "must-not-cross-boundary");
+        let config = test_config();
+        let servers = build_mcp_servers(&config);
+        std::env::remove_var("SHAREPOINT_MCP_URL");
+        std::env::remove_var("SHAREPOINT_MCP_TOKEN");
+        std::env::remove_var("UNRELATED_SHAREPOINT_SECRET");
+
+        let env = &servers[0].env;
+        assert_eq!(
+            env.iter()
+                .find(|entry| entry.name == "SHAREPOINT_MCP_URL")
+                .map(|entry| entry.value.as_str()),
+            Some("https://workspace.example/api/sharepoint-mcp")
+        );
+        assert_eq!(
+            env.iter()
+                .find(|entry| entry.name == "SHAREPOINT_MCP_TOKEN")
+                .map(|entry| entry.value.as_str()),
+            Some("test-sharepoint-token")
+        );
+        assert!(!env
+            .iter()
+            .any(|entry| entry.name == "UNRELATED_SHAREPOINT_SECRET"));
+    }
+
+    #[test]
+    fn empty_workspace_connector_env_is_not_forwarded() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var("WORKSPACE_MCP_TOKEN", "");
+        let config = test_config();
+        let servers = build_mcp_servers(&config);
+        std::env::remove_var("WORKSPACE_MCP_TOKEN");
+
+        assert!(!servers[0]
+            .env
+            .iter()
+            .any(|entry| entry.name == "WORKSPACE_MCP_TOKEN"));
     }
 
     #[test]

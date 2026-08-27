@@ -1,0 +1,55 @@
+{
+  "family": "workspace-buzz-sharepoint",
+  "executionRoleArn": "arn:aws:iam::ACCOUNT_ID:role/workspace-buzz-agent-task-execution-role",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "1024",
+  "memory": "2048",
+  "runtimePlatform": {
+    "cpuArchitecture": "X86_64",
+    "operatingSystemFamily": "LINUX"
+  },
+  "containerDefinitions": [
+    {
+      "name": "sharepoint",
+      "image": "ACCOUNT_ID.dkr.ecr.ap-southeast-2.amazonaws.com/workspace-buzz-agents@sha256:IMAGE_DIGEST",
+      "essential": true,
+      "stopTimeout": 60,
+      "linuxParameters": { "initProcessEnabled": true },
+      "environment": [
+        { "name": "BUZZ_RELAY_URL", "value": "wss://workspace-buzz.imi.fyi" },
+        { "name": "BUZZ_ACP_AGENT_COMMAND", "value": "buzz-agent" },
+        { "name": "BUZZ_ACP_AGENT_ARGS", "value": "" },
+        { "name": "BUZZ_ACP_MCP_COMMAND", "value": "sharepoint-mcp-bridge" },
+        { "name": "BUZZ_ACP_SESSION_TITLE", "value": "SharePoint" },
+        { "name": "BUZZ_ACP_RESPOND_TO", "value": "anyone" },
+        { "name": "BUZZ_ACP_ALLOWED_RESPOND_TO", "value": "anyone" },
+        { "name": "BUZZ_ACP_LAZY_POOL", "value": "true" },
+        { "name": "BUZZ_ACP_STARTUP_REPLAY_SECONDS", "value": "300" },
+        { "name": "BUZZ_ACP_EXIT_AFTER_INACTIVITY", "value": "300" },
+        { "name": "BUZZ_AGENT_REQUIRE_REPLY", "value": "1" },
+        { "name": "BUZZ_AGENT_PROVIDER", "value": "openai" },
+        { "name": "OPENAI_COMPAT_API", "value": "chat" },
+        { "name": "OPENAI_COMPAT_MODEL", "value": "openai.gpt-oss-120b-1:0" },
+        { "name": "SHAREPOINT_MCP_URL", "value": "https://workspace.consultimi.com.au/api/sharepoint-mcp" }
+      ],
+      "secrets": [
+        { "name": "BUZZ_PRIVATE_KEY", "valueFrom": "AGENT_SECRET_ARN:agent_private_key::" },
+        { "name": "BUZZ_AUTH_TAG", "valueFrom": "AGENT_SECRET_ARN:auth_tag::" },
+        { "name": "BUZZ_ACP_SYSTEM_PROMPT", "valueFrom": "AGENT_SECRET_ARN:system_prompt::" },
+        { "name": "BUZZ_ACP_AGENT_OWNER", "valueFrom": "AGENT_SECRET_ARN:owner_pubkey::" },
+        { "name": "OPENAI_COMPAT_API_KEY", "valueFrom": "AGENT_SECRET_ARN:api_key::" },
+        { "name": "OPENAI_COMPAT_BASE_URL", "valueFrom": "AGENT_SECRET_ARN:base_url::" },
+        { "name": "SHAREPOINT_MCP_TOKEN", "valueFrom": "CONNECTOR_SECRET_ARN:write_token::" }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/workspace-buzz/agents/sharepoint",
+          "awslogs-region": "ap-southeast-2",
+          "awslogs-stream-prefix": "fargate"
+        }
+      }
+    }
+  ]
+}

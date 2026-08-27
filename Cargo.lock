@@ -9093,6 +9093,7 @@ dependencies = [
  "buzz-acp",
  "buzz-agent",
  "buzz-dev-mcp",
+ "workspace-mcp-bridge",
 ]
 
 [[package]]
@@ -11522,6 +11523,18 @@ dependencies = [
  "ff",
  "group",
  "hybrid-array",
+]
+
+[[package]]
+name = "workspace-mcp-bridge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "reqwest 0.13.4",
+ "serde_json",
+ "tokio",
+ "url",
+ "zeroize",
 ]
 
 [[package]]
