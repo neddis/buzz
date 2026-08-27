@@ -15,6 +15,10 @@ path = "src/lib.rs"
 name = "workspace-mcp-bridge"
 path = "src/main.rs"
 
+[[bin]]
+name = "sharepoint-mcp-bridge"
+path = "src/sharepoint_main.rs"
+
 [dependencies]
 anyhow = { workspace = true }
 reqwest = { workspace = true }

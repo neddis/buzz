@@ -1,0 +1,23 @@
+[Unit]
+Description=Workspace Buzz on-demand dispatcher for %i
+Requires=docker.service workspace-buzz.service
+After=docker.service network-online.target workspace-buzz.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/workspace-buzz-agent-dispatcher %i
+Restart=always
+RestartSec=5
+TimeoutStartSec=120
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadOnlyPaths=/etc/workspace-buzz-agent-dispatcher
+ReadWritePaths=/run /var/lib/workspace-buzz-agent-dispatcher
+
+[Install]
+WantedBy=multi-user.target

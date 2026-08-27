@@ -33,7 +33,7 @@ COPY --from=builder /build/target/sprig/sprig /usr/local/bin/sprig
 COPY scripts/sprig-entrypoint.sh /usr/local/bin/sprig-entrypoint
 RUN chmod 0755 /usr/local/bin/sprig /usr/local/bin/sprig-entrypoint \
     && for name in \
-      buzz-acp buzz-agent buzz-dev-mcp workspace-mcp-bridge rg tree buzz \
+      buzz-acp buzz-agent buzz-dev-mcp workspace-mcp-bridge sharepoint-mcp-bridge rg tree buzz \
       git-credential-nostr git-sign-nostr; do \
         ln -s sprig "/usr/local/bin/$name"; \
     done

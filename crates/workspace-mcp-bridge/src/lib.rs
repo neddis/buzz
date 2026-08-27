@@ -18,26 +18,51 @@ struct Config {
     timeout: Duration,
 }
 
+#[derive(Clone, Copy)]
+struct BridgeEnv {
+    service_name: &'static str,
+    url: &'static str,
+    token: &'static str,
+    allow_http: &'static str,
+    timeout_secs: &'static str,
+}
+
+const WORKSPACE_ENV: BridgeEnv = BridgeEnv {
+    service_name: "IMI Workspace",
+    url: "WORKSPACE_MCP_URL",
+    token: "WORKSPACE_MCP_TOKEN",
+    allow_http: "WORKSPACE_MCP_ALLOW_HTTP",
+    timeout_secs: "WORKSPACE_MCP_TIMEOUT_SECS",
+};
+
+const SHAREPOINT_ENV: BridgeEnv = BridgeEnv {
+    service_name: "IMI SharePoint",
+    url: "SHAREPOINT_MCP_URL",
+    token: "SHAREPOINT_MCP_TOKEN",
+    allow_http: "SHAREPOINT_MCP_ALLOW_HTTP",
+    timeout_secs: "SHAREPOINT_MCP_TIMEOUT_SECS",
+};
+
 impl Config {
-    fn from_env() -> Result<Self> {
-        let endpoint_raw = std::env::var("WORKSPACE_MCP_URL")
-            .context("WORKSPACE_MCP_URL is required for workspace-mcp-bridge")?;
-        let allow_http = std::env::var("WORKSPACE_MCP_ALLOW_HTTP").is_ok_and(|value| value == "1");
-        let endpoint = validate_endpoint(&endpoint_raw, allow_http)?;
+    fn from_env(env: BridgeEnv) -> Result<Self> {
+        let endpoint_raw = std::env::var(env.url)
+            .with_context(|| format!("{} is required for the MCP bridge", env.url))?;
+        let allow_http = std::env::var(env.allow_http).is_ok_and(|value| value == "1");
+        let endpoint = validate_endpoint(&endpoint_raw, allow_http, env.url, env.allow_http)?;
 
         let token = Zeroizing::new(
-            std::env::var("WORKSPACE_MCP_TOKEN")
-                .context("WORKSPACE_MCP_TOKEN is required for workspace-mcp-bridge")?,
+            std::env::var(env.token)
+                .with_context(|| format!("{} is required for the MCP bridge", env.token))?,
         );
         if token.trim().is_empty() {
-            bail!("WORKSPACE_MCP_TOKEN must not be empty");
+            bail!("{} must not be empty", env.token);
         }
 
-        let timeout_secs = std::env::var("WORKSPACE_MCP_TIMEOUT_SECS")
+        let timeout_secs = std::env::var(env.timeout_secs)
             .ok()
             .map(|value| value.parse::<u64>())
             .transpose()
-            .context("WORKSPACE_MCP_TIMEOUT_SECS must be an integer")?
+            .with_context(|| format!("{} must be an integer", env.timeout_secs))?
             .unwrap_or(DEFAULT_TIMEOUT_SECS)
             .clamp(5, 300);
 
@@ -49,13 +74,18 @@ impl Config {
     }
 }
 
-fn validate_endpoint(raw: &str, allow_http: bool) -> Result<Url> {
-    let endpoint = Url::parse(raw).context("WORKSPACE_MCP_URL must be an absolute URL")?;
+fn validate_endpoint(
+    raw: &str,
+    allow_http: bool,
+    url_env: &str,
+    allow_http_env: &str,
+) -> Result<Url> {
+    let endpoint = Url::parse(raw).with_context(|| format!("{url_env} must be an absolute URL"))?;
     if endpoint.username() != "" || endpoint.password().is_some() {
-        bail!("WORKSPACE_MCP_URL must not contain credentials");
+        bail!("{url_env} must not contain credentials");
     }
     if endpoint.fragment().is_some() {
-        bail!("WORKSPACE_MCP_URL must not contain a fragment");
+        bail!("{url_env} must not contain a fragment");
     }
 
     match endpoint.scheme() {
@@ -66,27 +96,35 @@ fn validate_endpoint(raw: &str, allow_http: bool) -> Result<Url> {
                     .host_str()
                     .is_some_and(|host| matches!(host, "127.0.0.1" | "localhost" | "::1")) => {}
         "http" => bail!(
-            "WORKSPACE_MCP_URL must use HTTPS; loopback HTTP is available only with WORKSPACE_MCP_ALLOW_HTTP=1"
+            "{url_env} must use HTTPS; loopback HTTP is available only with {allow_http_env}=1"
         ),
-        scheme => bail!("unsupported WORKSPACE_MCP_URL scheme: {scheme}"),
+        scheme => bail!("unsupported {url_env} scheme: {scheme}"),
     }
     Ok(endpoint)
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    run_with_env(WORKSPACE_ENV)
+}
+
+pub fn run_sharepoint() -> Result<(), Box<dyn std::error::Error>> {
+    run_with_env(SHAREPOINT_ENV)
+}
+
+fn run_with_env(env: BridgeEnv) -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(run_async()).map_err(Into::into)
+    runtime.block_on(run_async(env)).map_err(Into::into)
 }
 
-async fn run_async() -> Result<()> {
-    let config = Config::from_env()?;
+async fn run_async(env: BridgeEnv) -> Result<()> {
+    let config = Config::from_env(env)?;
     let client = reqwest::Client::builder()
         .timeout(config.timeout)
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .context("failed to create Workspace HTTP client")?;
+        .with_context(|| format!("failed to create {} HTTP client", env.service_name))?;
 
     let stdin = tokio::io::stdin();
     let mut lines = BufReader::new(stdin).lines();
@@ -117,17 +155,19 @@ async fn run_async() -> Result<()> {
                 .map(ToOwned::to_owned);
         }
 
-        match forward_request(&client, &config, &request, protocol_version.as_deref()).await {
+        match forward_request(&client, &config, env, &request, protocol_version.as_deref()).await {
             Ok(messages) => {
                 for message in messages {
                     write_message(&mut stdout, &message).await?;
                 }
             }
             Err(error) => {
-                if let Some(response) = transport_error_response(&request, &error.to_string()) {
+                if let Some(response) =
+                    transport_error_response(&request, env.service_name, &error.to_string())
+                {
                     write_message(&mut stdout, &response).await?;
                 } else {
-                    eprintln!("Workspace MCP notification failed: {error}");
+                    eprintln!("{} MCP notification failed: {error}", env.service_name);
                 }
             }
         }
@@ -146,6 +186,7 @@ async fn write_message(stdout: &mut tokio::io::Stdout, message: &str) -> Result<
 async fn forward_request(
     client: &reqwest::Client,
     config: &Config,
+    env: BridgeEnv,
     request: &Value,
     protocol_version: Option<&str>,
 ) -> Result<Vec<String>> {
@@ -162,7 +203,7 @@ async fn forward_request(
     let response = builder
         .send()
         .await
-        .context("Workspace MCP endpoint could not be reached")?;
+        .with_context(|| format!("{} MCP endpoint could not be reached", env.service_name))?;
     let status = response.status();
     let content_type = response
         .headers()
@@ -172,7 +213,7 @@ async fn forward_request(
         .to_ascii_lowercase();
 
     if !status.is_success() {
-        bail!("Workspace MCP endpoint returned HTTP {status}");
+        bail!("{} MCP endpoint returned HTTP {status}", env.service_name);
     }
     if status == reqwest::StatusCode::ACCEPTED || status == reqwest::StatusCode::NO_CONTENT {
         return Ok(Vec::new());
@@ -181,7 +222,7 @@ async fn forward_request(
     let body = response
         .text()
         .await
-        .context("failed to read Workspace MCP response")?;
+        .with_context(|| format!("failed to read {} MCP response", env.service_name))?;
     if body.trim().is_empty() {
         return Ok(Vec::new());
     }
@@ -190,12 +231,15 @@ async fn forward_request(
         return parse_sse_messages(&body);
     }
     if content_type.contains("application/json") {
-        let value: Value =
-            serde_json::from_str(&body).context("Workspace MCP endpoint returned invalid JSON")?;
+        let value: Value = serde_json::from_str(&body)
+            .with_context(|| format!("{} MCP endpoint returned invalid JSON", env.service_name))?;
         return Ok(vec![serde_json::to_string(&value)?]);
     }
 
-    bail!("Workspace MCP endpoint returned unsupported content type")
+    bail!(
+        "{} MCP endpoint returned unsupported content type",
+        env.service_name
+    )
 }
 
 fn parse_sse_messages(body: &str) -> Result<Vec<String>> {
@@ -240,7 +284,7 @@ fn invalid_request_response(detail: String) -> String {
     .to_string()
 }
 
-fn transport_error_response(request: &Value, detail: &str) -> Option<String> {
+fn transport_error_response(request: &Value, service_name: &str, detail: &str) -> Option<String> {
     let id = request.get("id")?.clone();
     Some(
         json!({
@@ -248,7 +292,7 @@ fn transport_error_response(request: &Value, detail: &str) -> Option<String> {
             "id": id,
             "error": {
                 "code": -32000,
-                "message": "IMI Workspace MCP request failed",
+            "message": format!("{service_name} MCP request failed"),
                 "data": detail,
             }
         })
@@ -262,19 +306,49 @@ mod tests {
 
     #[test]
     fn endpoint_requires_https() {
-        assert!(validate_endpoint("https://workspace.example/api/mcp", false).is_ok());
-        assert!(validate_endpoint("http://workspace.example/api/mcp", true).is_err());
+        assert!(validate_endpoint(
+            "https://workspace.example/api/mcp",
+            false,
+            "TEST_URL",
+            "TEST_ALLOW_HTTP"
+        )
+        .is_ok());
+        assert!(validate_endpoint(
+            "http://workspace.example/api/mcp",
+            true,
+            "TEST_URL",
+            "TEST_ALLOW_HTTP"
+        )
+        .is_err());
     }
 
     #[test]
     fn endpoint_allows_opt_in_loopback_http_for_tests() {
-        assert!(validate_endpoint("http://127.0.0.1:3000/api/mcp", true).is_ok());
-        assert!(validate_endpoint("http://localhost:3000/api/mcp", false).is_err());
+        assert!(validate_endpoint(
+            "http://127.0.0.1:3000/api/mcp",
+            true,
+            "TEST_URL",
+            "TEST_ALLOW_HTTP"
+        )
+        .is_ok());
+        assert!(validate_endpoint(
+            "http://localhost:3000/api/mcp",
+            false,
+            "TEST_URL",
+            "TEST_ALLOW_HTTP"
+        )
+        .is_err());
     }
 
     #[test]
     fn endpoint_rejects_embedded_credentials() {
-        assert!(validate_endpoint("https://user:secret@workspace.example/api/mcp", false).is_err());
+        assert!(validate_endpoint(
+            "https://user:secret@workspace.example/api/mcp",
+            false,
+            "TEST_URL",
+            "TEST_ALLOW_HTTP"
+        )
+        .is_err());
     }
 
     #[test]
@@ -293,7 +367,7 @@ mod tests {
     #[test]
     fn transport_errors_preserve_request_id() {
         let request = json!({"jsonrpc":"2.0", "id":"call-7", "method":"tools/list"});
-        let response = transport_error_response(&request, "HTTP 503").unwrap();
+        let response = transport_error_response(&request, "IMI Workspace", "HTTP 503").unwrap();
         let value: Value = serde_json::from_str(&response).unwrap();
         assert_eq!(value["id"], "call-7");
         assert_eq!(value["error"]["code"], -32000);
@@ -302,6 +376,6 @@ mod tests {
     #[test]
     fn notifications_do_not_receive_synthetic_error_responses() {
         let notification = json!({"jsonrpc":"2.0", "method":"notifications/initialized"});
-        assert!(transport_error_response(&notification, "offline").is_none());
+        assert!(transport_error_response(&notification, "IMI Workspace", "offline").is_none());
     }
 }

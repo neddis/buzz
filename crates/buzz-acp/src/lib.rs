@@ -5126,6 +5126,10 @@ fn build_mcp_servers(config: &Config) -> Vec<McpServer> {
                 "WORKSPACE_MCP_TOKEN",
                 "WORKSPACE_MCP_ALLOW_HTTP",
                 "WORKSPACE_MCP_TIMEOUT_SECS",
+                "SHAREPOINT_MCP_URL",
+                "SHAREPOINT_MCP_TOKEN",
+                "SHAREPOINT_MCP_ALLOW_HTTP",
+                "SHAREPOINT_MCP_TIMEOUT_SECS",
             ] {
                 if let Ok(value) = std::env::var(name) {
                     if !value.is_empty() {
@@ -6984,6 +6988,39 @@ mod build_mcp_servers_tests {
             Some("test-workspace-token")
         );
         assert!(!env.iter().any(|entry| entry.name == "UNRELATED_SECRET"));
+    }
+
+    #[test]
+    fn sharepoint_connector_env_is_forwarded_to_the_mcp_child() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var(
+            "SHAREPOINT_MCP_URL",
+            "https://workspace.example/api/sharepoint-mcp",
+        );
+        std::env::set_var("SHAREPOINT_MCP_TOKEN", "test-sharepoint-token");
+        std::env::set_var("UNRELATED_SHAREPOINT_SECRET", "must-not-cross-boundary");
+        let config = test_config();
+        let servers = build_mcp_servers(&config);
+        std::env::remove_var("SHAREPOINT_MCP_URL");
+        std::env::remove_var("SHAREPOINT_MCP_TOKEN");
+        std::env::remove_var("UNRELATED_SHAREPOINT_SECRET");
+
+        let env = &servers[0].env;
+        assert_eq!(
+            env.iter()
+                .find(|entry| entry.name == "SHAREPOINT_MCP_URL")
+                .map(|entry| entry.value.as_str()),
+            Some("https://workspace.example/api/sharepoint-mcp")
+        );
+        assert_eq!(
+            env.iter()
+                .find(|entry| entry.name == "SHAREPOINT_MCP_TOKEN")
+                .map(|entry| entry.value.as_str()),
+            Some("test-sharepoint-token")
+        );
+        assert!(!env
+            .iter()
+            .any(|entry| entry.name == "UNRELATED_SHAREPOINT_SECRET"));
     }
 
     #[test]
